@@ -1,0 +1,235 @@
+---
+title: "Spikeform Plots"
+format: html
+editor: visual
+jupyter: python3
+---
+
+## Configuration
+
+```{r, setup, include = FALSE}
+rm(list = ls()) # clear all variables
+knitr::opts_knit$set(root.dir = 'D:/sleep_data')
+```
+
+```{r}
+library(tidyverse)
+library(plotly)
+library(patchwork)
+```
+
+## Parameters
+
+```{r}
+sub <- '16'
+night <- '1'
+recording_length <- 2 # in hours
+selected_region <- 'CLA'
+selected_laterality <- 'right'
+form_path <- paste0('waveforms/S', sub,'_', night,'_mean_waveforms.csv')
+log_path <- paste0('waveforms/S', sub,'_', night,'_logdensity_forms.csv')
+spike_path <- paste0('spikes/s', sub, '_', night, '_spike_epochs_10s.csv')
+plot_path <- paste0('Figures/waveforms/S', sub,'_', night,'_', selected_region,'.svg')
+```
+
+```{r}
+# CLA Right: 12, 8
+# CLA Left: 6, 4
+# ACC Right: 5, 4
+# ACC Left: 9, 7
+
+# S01 Feb02, Right CLA
+#svg_width = 6
+#svg_height = 4
+
+# S01 Feb02, Left CLA
+svg_width = 3.1/2
+svg_height = 2.65/2
+
+px_width = svg_width * 4 * 100
+px_height = svg_height * 4 * 100
+```
+
+## Munging
+
+```{r}
+# Log density data
+log_data <- 
+  read.csv(log_path) %>%
+  select(time_point, amplitude, log_density, unit_id, 
+         unit_region, unit_laterality) %>%
+  filter(unit_region == selected_region,
+         unit_laterality == selected_laterality) %>%
+  # The data and log_data objects are offset by time_point = 0.5 
+  # when plotting, so you need to correct for this:
+  mutate(time_point = time_point + 0.5) %>%
+  # Convert samples to milliseconds (30 kHz sampling rate)
+  mutate(time_point = ((time_point) / 30))
+
+# You need to specify the height or else you'll get
+# a bunch of lines with empty space in between. The
+# python script is set to create 100 bins, so you just
+# need to find the height of each bin.
+height <- (range(log_data$amplitude)[2] - range(log_data$amplitude)[1]) / 100
+
+# Create unit-specific Count/ISI borders for plotting
+borders <- 
+  log_data %>%
+  select(unit_id, amplitude) %>%
+  group_by(unit_id) %>%
+  summarise(y_ct = min(amplitude) + 0.20 * (max(amplitude) - min(amplitude)),
+         y_isi = min(amplitude) + 0.10 * (max(amplitude) - min(amplitude)),
+         y_rect_min = min(amplitude) + 0.02 * (max(amplitude) - min(amplitude)),
+         y_rect_max = min(amplitude) + 0.25 * (max(amplitude) - min(amplitude)))
+
+# Average waveform data
+data <- 
+  read.csv(form_path) %>%
+  select(time_point, amplitude, number, unit_laterality, 
+         unit_region, unit_id, count, isi) %>%
+  # Convert samples to milliseconds (30 kHz sampling rate)
+  # and convert spike count to firing rate (Hz)
+  mutate(time_point = ((time_point) / 30),
+         count = count / (recording_length * 60 * 60)) %>%
+  # Generate label strings for the plot
+  mutate(ct_label = paste0(round(count, digits = 1), ' Hz'),
+         isi_label = paste0('ISI ', 
+                            round(isi * 100, digits = 1), '%')) %>%
+  filter(unit_region == selected_region,
+         unit_laterality == selected_laterality) %>%
+  left_join(borders, by = 'unit_id')
+
+# Load spike activity and compute 5-min binned z-scored FR
+spike_5min <- read.csv(spike_path) %>%
+  filter(unit_region == selected_region,
+         unit_laterality == selected_laterality) %>%
+  mutate(
+    unit_region = factor(unit_region),
+    unit_id     = factor(unit_id)
+  ) %>%
+  group_by(unit_id) %>%
+  mutate(
+    # z-score FR within each unit across all 10-s epochs
+    z_fr = as.numeric(scale(fr))
+  ) %>%
+  ungroup() %>%
+  mutate(
+    # 10 s per epoch → 30 epochs = 5 min
+    # use (epoch - 1) so epochs 1:30 → bin_index 0, 31:60 → 1, etc.
+    bin_index  = floor((epoch - 1) / 30),
+    bin_center = bin_index * 5 + 2.5      # 2.5, 7.5, 12.5, ...
+  ) %>%
+  group_by(unit_id, bin_center) %>%
+  summarise(
+    z_mean = mean(z_fr, na.rm = TRUE),
+    z_se   = sd(z_fr,  na.rm = TRUE) / sqrt(sum(!is.na(z_fr))),
+    .groups = "drop"
+  )
+
+```
+
+## Plotting
+
+```{r}
+## Plot each unit separately ----
+unit_ids <- sort(unique(data$unit_id))
+
+for (uid in unit_ids) {
+  
+  data_i  <- filter(data,     unit_id == uid)
+  log_i   <- filter(log_data, unit_id == uid)
+  spike_i <- filter(spike_5min, unit_id == uid)   # <-- use 5-min summary
+  
+  ## Left panel: waveform + density
+  p_wave <- ggplot(data_i, aes(x = time_point, y = amplitude)) + 
+    geom_raster(data = log_i,
+                aes(x = time_point, y = amplitude,
+                    color = log_density, fill = log_density),
+                interpolate = TRUE) +
+    geom_line(linewidth = 0.25, color = 'blue') + 
+    #geom_rect(aes(xmin = 1.5, xmax = 2, 
+    #              ymin = y_rect_min, 
+    #              ymax = y_rect_max),
+    #          linewidth = 0.15,
+    #          color = 'black',
+    #          fill  = 'white') + 
+    geom_text(aes(x = 1.75, y = y_ct,  label = ct_label),
+              size = 1.5) + 
+    geom_text(aes(x = 1.75, y = y_isi, label = isi_label),
+              size = 1.5) + 
+    scale_color_gradientn(
+      colors = c('white', '#ADD8E6', '#86C5DA'),
+      values = c(0, 0.5, 1)
+    ) +
+    scale_fill_gradientn(
+      colors = c('white', '#ADD8E6', '#86C5DA'),
+      values = c(0, 0.5, 1)
+    ) +
+    scale_x_continuous(expand = c(0, 0)) +
+    scale_y_continuous(expand = c(0, 0)) +
+    theme_minimal() + 
+    theme(
+      legend.position = 'none',
+      axis.title.x    = element_blank(),
+      axis.title.y    = element_blank(),
+      axis.text.x     = element_text(size = 6),
+      axis.text.y     = element_text(size = 6),
+      axis.ticks.x    = element_blank(),
+      axis.ticks.y    = element_blank(),
+      strip.text      = element_text(size = 6),
+      panel.grid.major = element_blank(),
+      panel.grid.minor = element_blank(),
+      panel.border     = element_rect(
+        color = 'black', 
+        fill  = NA, 
+        size  = 0.1
+      )
+    )
+  
+  ## Right panel: mean z with SE bars per 5-min interval
+  spike_i <- filter(spike_5min, unit_id == uid)
+
+  p_spike <- ggplot(spike_i, aes(x = bin_center, y = z_mean)) +
+    #geom_hline(yintercept = 0,
+    #           linetype = "dashed",
+    #           linewidth = 0.1.5,
+    #           color = "grey40") +
+    geom_errorbar(aes(ymin = z_mean - z_se,
+                      ymax = z_mean + z_se),
+                  width = 0.0,
+                  linewidth = 0.3) +
+    geom_line(linewidth = 0.15) +
+    labs(x = "Time (min)", y = "FR (z)") +
+    theme_minimal() +
+    theme(
+      axis.title.x = element_text(size = 6),
+      axis.title.y = element_text(size = 6),
+      axis.text.x  = element_text(size = 6),
+      axis.text.y  = element_text(size = 6),
+      panel.grid.major = element_blank(),
+      panel.grid.minor = element_blank(),
+      axis.line.x = element_line(color = "black", linewidth = 0.25),
+      axis.line.y = element_line(color = "black", linewidth = 0.25)
+    )
+  
+  ## Combine panels
+  p_combined <- p_wave + p_spike + plot_layout(widths = c(1, 2))
+  
+  plot_path_i <- paste0(
+    'Figures/waveforms/S', sub, '_', night,
+    '_', selected_region, '_', selected_laterality,
+    '_unit', uid, '.svg'
+  )
+  
+  ggsave(
+    file   = plot_path_i,
+    plot   = p_combined,
+    width  = svg_width * 2,
+    height = svg_height,
+    dpi    = 300
+  )
+}
+```
+
+```         
+```

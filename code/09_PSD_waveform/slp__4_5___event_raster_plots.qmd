@@ -1,0 +1,95 @@
+---
+title: "Event Rasters"
+format: html
+editor: visual
+jupyter: python3
+---
+
+## Configuration
+
+```{r, setup, include = FALSE}
+rm(list = ls()) # clear all variables
+knitr::opts_knit$set(root.dir = 'D:/sleep_data')
+```
+
+```{r}
+library(tidyverse)
+```
+
+## Parameters
+
+```{r}
+sub <- '16'
+night <- '1'
+sw_path <- paste0('event_detection/S', sub,'_', night,'_SW.csv')
+kc_path <- paste0('event_detection/S', sub,'_', night,'_KC.csv')
+sp_path <- paste0('event_detection/S', sub,'_', night,'_SP.csv')
+fastsp_path <- paste0('event_detection/S', sub,'_', night,'_fastSP.csv')
+slowsp_path <- paste0('event_detection/S', sub,'_', night,'_slowSP.csv')
+ied_path <- paste0('IED/S', sub,'_', night,'_IED.csv') # IED is CAR
+out_path <- paste0('Figures/event_raster/S', sub,'_', night,'_events_raster2.svg')
+```
+
+## Munging
+
+```{r}
+sw <- read.csv(sw_path)
+kc <- read.csv(kc_path)
+sp <- read.csv(sp_path)
+fastsp <- read.csv(fastsp_path)
+slowsp <- read.csv(slowsp_path)
+ied <- read.csv(ied_path)
+
+sw <- sw[, c('Start', 'Channel')]
+sw$event <- 'Slow Wave'
+
+kc <- kc[, c('Start', 'Channel')]
+kc$event <- 'K-Complex'
+
+sp <- sp[, c('Start', 'Channel')]
+sp$event <- 'Spindle'
+
+fastsp <- fastsp[, c('Start', 'Channel')]
+fastsp$event <- 'Fast Spindle'
+
+slowsp <- slowsp[, c('Start', 'Channel')]
+slowsp$event <- 'Slow Spindle'
+
+ied <- rename(ied, Start = start_time)
+ied <- ied[, c('Start', 'name')]
+colnames(ied) <- c('Start', 'Channel')
+ied$event <- 'IED'
+
+data <- rbind(sw, kc, sp, fastsp, slowsp, ied)
+
+colnames(data) <- c('time', 'channel', 'event')
+data$event <- factor(data$event, levels = c('Slow Wave', 'K-Complex', 'Spindle', 'Fast Spindle', 'Slow Spindle', 'IED'))
+data$time <- round(data$time, digits = 0)/60 # round to nearest second, then give minutes
+```
+
+## Plotting
+
+```{r}
+ggplot(data, aes(x = time, y = event)) +
+  geom_tile(aes(fill = event)) + 
+  facet_wrap(channel ~ ., ncol = 5) +
+  scale_x_continuous(expand = c(0, 0)) +
+  labs(x = 'Time (min)') +
+  theme_minimal() + 
+  theme(legend.position = 'none',
+        axis.title.x = element_text(size = 14),
+        axis.title.y = element_blank(),
+        axis.text = element_text(size = 10),
+        axis.ticks.x = element_line(size = 0.4),
+        axis.ticks.y = element_blank(),
+        strip.text = element_text(size = 12),
+        panel.grid.major = element_blank(),
+        panel.grid.minor = element_blank(),
+        panel.border = element_rect(colour = 'black', 
+                                    fill = NA, 
+                                    size = 0.5))
+```
+
+```{r}
+ggsave(file = out_path, width = 10, height = 14, dpi = 300)
+```

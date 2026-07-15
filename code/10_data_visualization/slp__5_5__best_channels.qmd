@@ -1,0 +1,111 @@
+---
+title: "Channels with most SW's"
+format: html
+editor: visual
+jupyter: python3
+---
+
+## Configuration
+
+```{r, setup, include = FALSE}
+rm(list = ls()) # clear all variables
+knitr::opts_knit$set(root.dir = 'D:/sleep_data')
+```
+
+```{r}
+library(tidyverse)
+```
+
+## Parameters
+
+```{r}
+sub <- '41'
+night <- '1'
+sw_path <- paste0('event_detection/S', sub,'_', night,'_SW.csv')
+kc_path <- paste0('event_detection/S', sub,'_', night,'_KC.csv')
+sp_path <- paste0('event_detection/S', sub,'_', night,'_SP.csv')
+fastsp_path <- paste0('event_detection/S', sub,'_', night,'_fastSP.csv')
+slowsp_path <- paste0('event_detection/S', sub,'_', night,'_slowSP.csv')
+legui_path <- paste0('electrodes/Subject', sub,'_electrodes.csv')
+
+output_path <- paste0('best_channels/S', sub,'_', night,'_best_channels.csv')
+```
+
+## Munging
+
+```{r}
+sw  <- read.csv(sw_path)
+kc  <- read.csv(kc_path)
+sp  <- read.csv(sp_path)
+fastsp  <- read.csv(fastsp_path)
+slowsp  <- read.csv(slowsp_path)
+legui <- read.csv(legui_path)
+```
+
+```{r}
+extract_contacts <- function(df) {
+  df %>%
+    separate(Channel, into = c("ch1", "ch2"), sep = "-", remove = FALSE)
+}
+
+sw  <- extract_contacts(sw)
+kc  <- extract_contacts(kc)
+sp  <- extract_contacts(sp)
+fastsp  <- extract_contacts(fastsp)
+slowsp  <- extract_contacts(slowsp)
+
+# Count events per bipolar channel
+sw_count <- sw %>% count(Channel, ch1, ch2, name = "num_sw")
+kc_count <- kc %>% count(Channel, ch1, ch2, name = "num_kc")
+sp_count <- sp %>% count(Channel, ch1, ch2, name = "num_sp")
+fastsp_count <- fastsp %>% count(Channel, ch1, ch2, name = "num_fastsp")
+slowsp_count <- slowsp %>% count(Channel, ch1, ch2, name = "num_slowsp")
+
+# Merge counts
+events <- sw_count %>%
+  full_join(kc_count, by = c("Channel", "ch1", "ch2")) %>%
+  full_join(sp_count, by = c("Channel", "ch1", "ch2")) %>%
+  full_join(fastsp_count, by = c("Channel", "ch1", "ch2")) %>%
+  full_join(slowsp_count, by = c("Channel", "ch1", "ch2")) %>%
+  replace_na(list(num_sw = 0, num_kc = 0, num_sp = 0, num_fastsp = 0, num_slowsp = 0))
+
+# Add anatomical info for both contacts
+leg1 <- legui %>%
+  rename(ch1 = elec_label,
+         YBA_ch1 = YBA,
+         hemisphere_ch1 = hemisphere,
+         gyrus_ch1 = gyrus,
+         roi1_ch1 = roi_1,
+         roi2_ch1 = roi_2)
+
+leg2 <- legui %>%
+  rename(ch2 = elec_label,
+         YBA_ch2 = YBA,
+         hemisphere_ch2 = hemisphere,
+         gyrus_ch2 = gyrus,
+         roi1_ch2 = roi_1,
+         roi2_ch2 = roi_2)
+
+d <-
+  events %>%
+  left_join(leg1, by = "ch1") %>%
+  left_join(leg2, by = "ch2") %>%
+  
+  # Hemisphere must be identical, so choose one
+  mutate(hemisphere = hemisphere_ch1) %>%
+  
+  # Final output order
+  select(Channel, ch1, ch2,
+         YBA_ch1, YBA_ch2,
+         hemisphere,
+         gyrus_ch1, gyrus_ch2,
+         roi1_ch1, roi2_ch1,
+         roi1_ch2, roi2_ch2,
+         num_sw, num_kc, num_sp, num_fastsp, num_slowsp)
+
+
+```
+
+```{r}
+write.csv(d, output_path, row.names = FALSE)
+```

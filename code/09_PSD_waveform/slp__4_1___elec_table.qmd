@@ -1,0 +1,69 @@
+---
+title: "Electrode Table"
+format: html
+editor: visual
+jupyter: python3
+---
+
+## Configuration
+
+```{r, setup, include = FALSE}
+rm(list = ls()) # clear all variables
+knitr::opts_knit$set(root.dir = 'D:/sleep_data')
+```
+
+```{r}
+library(tidyverse)
+library(knitr)
+```
+
+## Parameters
+
+```{r}
+S01 <- read.csv('D:/sleep_data/electrodes/Subject16_electrodes.csv')
+S02 <- read.csv('D:/sleep_data/electrodes/Subject24_electrodes.csv')
+S03 <- read.csv('D:/sleep_data/electrodes/Subject39_electrodes.csv')
+S04 <- read.csv('D:/sleep_data/electrodes/Subject40_electrodes.csv')
+S05 <- read.csv('D:/sleep_data/electrodes/Subject41_electrodes.csv')
+S06 <- read.csv('D:/sleep_data/electrodes/Subject43_electrodes.csv')
+S07 <- read.csv('D:/sleep_data/electrodes/Subject52_electrodes.csv')
+```
+
+## Munging
+
+List electrodes by gyrus for Subject01 to aid in manual selection for display
+
+```{r}
+# S01 %>%
+#   filter(status == 'accept' & 
+#          type == 'macro' & 
+#          hemisphere == 'right') %>%
+#   select(elec_label, roi_1)
+```
+
+Count electrodes by YBA-gyrus across the specified patients.
+
+```{r}
+S01$subject <- 'Subject16'
+S02$subject <- 'Subject24'
+S03$subject <- 'Subject39'
+S04$subject <- 'Subject40'
+S05$subject <- 'Subject41'
+S06$subject <- 'Subject43'
+S07$subject <- 'Subject52'
+
+d <- rbind(S01, S02, S03, S04, S05, S06, S07); rm(S01, S02, S03, S04, S05, S06, S07)
+d <- d[d$status == 'accept' & d$type == 'macro',]
+```
+
+```{r}
+d <- 
+  d %>% 
+  group_by(subject, hemisphere, roi_1) %>%
+  summarize(count = n()) %>%
+  pivot_wider(names_from = c(subject, hemisphere), 
+              values_from = count,
+              values_fill = 0)
+
+write.csv(d, 'D:/sleep_data/electrodes/electrode_table.csv', row.names = FALSE)
+```

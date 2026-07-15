@@ -1,0 +1,724 @@
+---
+title: "Recording Overview Subplots"
+format: html
+editor: visual
+---
+
+## Configuration
+
+```{r, setup, include = FALSE}
+rm(list = ls()) # clear all variables
+knitr::opts_knit$set(root.dir = 'D:/sleep_data')
+```
+
+```{r}
+library(tidyverse)
+library(paletteer)
+library(viridis)
+library(wesanderson)
+library(gridExtra)
+library(patchwork)
+library(grid)
+```
+
+## Helpers
+
+```{r}
+get_atlas_combined_bipolar <- function(bipolar, atlas_col, elec_df,
+                                       contact_col = "contact") {
+  contacts <- stringr::str_split(bipolar, "-", simplify = TRUE)
+  c1 <- contacts[1]
+  c2 <- contacts[2]
+  
+  labels <- elec_df %>%
+    filter(.data[[contact_col]] %in% c(c1, c2)) %>%
+    pull(.data[[atlas_col]]) %>%
+    unique()
+  
+  if (length(labels) == 0) {
+    return(NA_character_)
+  } else {
+    return(paste(labels, collapse = " | "))
+  }
+}
+
+
+reverse_bipolar <- function(channel) {
+  parts <- stringr::str_split(channel, "-", simplify = TRUE)
+  
+  if (ncol(parts) != 2) {
+    return(channel)
+  }
+  
+  paste(parts[2], parts[1], sep = "-")
+}
+
+
+find_available_channel <- function(selected_channel, event_df) {
+  reversed_channel <- reverse_bipolar(selected_channel)
+  
+  if (selected_channel %in% unique(event_df$channel)) {
+    return(selected_channel)
+  }
+  
+  if (reversed_channel %in% unique(event_df$channel)) {
+    message(
+      "Using reversed orientation: ",
+      reversed_channel,
+      " instead of ",
+      selected_channel
+    )
+    return(reversed_channel)
+  }
+  
+  warning(
+    "Neither ",
+    selected_channel,
+    " nor ",
+    reversed_channel,
+    " was found in the event dataframe."
+  )
+  
+  return(selected_channel)
+}
+
+
+prep_band_data <- function(df, keep_channel, keep_channel_label) {
+  available_channel <- find_available_channel(keep_channel, df)
+  
+  df %>%
+    filter(channel == available_channel) %>%
+    mutate(
+      channel = factor(
+        channel,
+        levels = available_channel,
+        labels = keep_channel_label
+      )
+    )
+}
+
+
+plot_band <- function(d, value_col, ylab = "",
+                      fill_label = "Z-Score",
+                      low_color = "white",
+                      high_color = "#335289") {
+  
+  ggplot(data = d, aes(x = epoch, y = channel)) +
+    geom_raster(aes(fill = .data[[value_col]])) +
+    scale_fill_gradientn(colors = c(low_color, high_color)) +
+    scale_x_continuous(expand = c(0, 0)) +
+    scale_y_discrete(
+      limits = rev,
+      expand = c(0, 0)
+    ) +
+    labs(
+      y = ylab,
+      fill = fill_label
+    ) +
+    theme_minimal() +
+    theme(
+      axis.title.x = element_blank(),
+      axis.title.y = element_text(size = 13),
+      axis.text.x  = element_blank(),
+      axis.text.y  = element_text(size = 6),
+      axis.ticks.x = element_blank(),
+      axis.ticks.y = element_line(linewidth = 0.3),
+      panel.grid.major = element_blank(),
+      panel.grid.minor = element_blank(),
+      panel.border = element_rect(
+        colour = "black",
+        fill   = NA,
+        linewidth = 1
+      )
+    )
+}
+
+
+pick_top_region_channel <- function(df,
+                                    count_col,
+                                    event_label,
+                                    region_col = "gyrus_ch1") {
+  
+  # Step 1:
+  # For each unordered bipolar pair, keep the orientation
+  # with the highest event count.
+  dedup_df <- df %>%
+    filter(!is.na(.data[[count_col]])) %>%
+    arrange(desc(.data[[count_col]])) %>%
+    group_by(pair_id) %>%
+    slice(1) %>%
+    ungroup()
+  
+  # Step 2:
+  # Find the brain region with the highest total event count.
+  top_region_df <- dedup_df %>%
+    group_by(.data[[region_col]]) %>%
+    summarise(
+      total_events = sum(.data[[count_col]], na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    arrange(desc(total_events)) %>%
+    slice(1)
+  
+  top_region <- top_region_df[[region_col]][1]
+  
+  # Step 3:
+  # Inside the top region, choose the single channel
+  # with the highest event count to plot.
+  top_channel_df <- dedup_df %>%
+    filter(.data[[region_col]] == top_region) %>%
+    arrange(desc(.data[[count_col]])) %>%
+    slice(1) %>%
+    transmute(
+      event_type   = event_label,
+      region       = .data[[region_col]],
+      channel      = Channel,
+      n_events     = .data[[count_col]],
+      total_region = top_region_df$total_events[1]
+    )
+  
+  return(top_channel_df)
+}
+
+
+clean_region_label <- function(x) {
+  x %>%
+    stringr::str_replace_all("_", " ") %>%
+    stringr::str_to_sentence()
+}
+```
+
+## Parameters
+
+spike_rds_path
+
+```{r}
+sub <- '16'
+night <- '1'
+sw_path <- paste0('event_detection/S', sub,'_', night,'_sw_epochs_10s.csv')
+kc_path <- paste0('event_detection/S', sub,'_', night,'_kc_epochs_10s.csv')
+sp_path <- paste0('event_detection/S', sub,'_', night,'_sp_epochs_10s.csv')
+fastsp_path <- paste0('event_detection/S', sub,'_', night,'_fastsp_epochs_10s.csv')
+slowsp_path <- paste0('event_detection/S', sub,'_', night,'_slowsp_epochs_10s.csv')
+legui_path <- paste0('electrodes/Subject', sub,'_electrodes.csv')
+
+spike_path <- paste0('spikes/S', sub,'_', night,'_spike_epochs_10s.csv')
+spike_pca_path <- paste0('PCA/S', sub,'_', night,'_pca_10s_epochs.csv')
+
+sw_rds_path <- paste0('RDS/S', sub,'_', night,'_SW.RDS')
+kc_rds_path  <- paste0('RDS/S', sub,'_', night,'_KC.RDS')
+sp_rds_path  <- paste0('RDS/S', sub,'_', night,'_SP.RDS')
+fastsp_rds_path  <- paste0('RDS/S', sub,'_', night,'_fastSP.RDS')
+slowsp_rds_path  <- paste0('RDS/S', sub,'_', night,'_slowrSP.RDS')
+spike_rds_path <- paste0('RDS/S', sub,'_', night,'_spikes.RDS')
+cspike_rds_path <- paste0('RDS/S', sub,'_', night,'_color_spikes.RDS')
+pca_rds_path <- paste0('RDS/S', sub,'_', night,'_pca_spikes.RDS')
+combined_rds_path <- paste0('RDS/S', sub,'_', night,'_combined_spikes.RDS')
+
+keep_channels <- c('ROF10-ROF11', 'ROF1-ROF2', 'RAI3-RAI4', 'RH4-RH5', 'LPI10-LPI11')
+keep_channel_labels <- c('PFC', 'OFC', 'IFG', 'TPL', 'PTL')
+
+# To identify the common channels (SW,KC,SP):
+sw  <- read.csv(sw_path)
+kc  <- read.csv(kc_path)
+sp  <- read.csv(sp_path)
+
+common_channels <- Reduce(intersect,list(unique(sw$channel),
+                          unique(kc$channel), unique(sp$channel)))
+common_channels
+
+legui <- read.csv(legui_path)
+## Choose which atlas column to use here
+## e.g. "NMM_label", "AAL_label", etc., depending on your CSV structure
+atlas_col   <- "NMM"                   # whichever atlas column you want
+atlas_label <- paste0("Atlas-", atlas_col)  # e.g. "Atlas-NMM"
+
+channel_legend <- tibble(
+  Macro   = keep_channel_labels,   # PFC, OFC, INS, TPL, PTL
+  Channel = keep_channels          # ROF10-ROF11, etc.
+) %>%
+  rowwise() %>%
+  mutate(
+    !!atlas_label := get_atlas_combined_bipolar(
+      bipolar     = Channel,
+      atlas_col   = atlas_col,
+      elec_df     = legui,
+      contact_col = "elec_label"      # change if your column is named differently
+    )
+  ) %>%
+  ungroup()
+
+# Remove header text *only* from the Macro column
+names(channel_legend)[1] <- ""
+
+# Turn legend table into a grob and then a "plot" for patchwork
+legend_grob  <- tableGrob(channel_legend, rows = NULL)
+legend_plot  <- wrap_elements(legend_grob)
+
+```
+
+## Munging
+
+```{r}
+sw <- 
+  read.csv(sw_path) %>% 
+  group_by(channel) %>% 
+  mutate(sw_perc = ratio * 100) %>%
+  mutate(swa = delta_zlog_power#, 
+         #beta = beta_zlog_power#,
+         #sws = (sw_ratio - mean(sw_ratio)) / sd(sw_ratio)
+         )
+
+kc <- 
+  read.csv(kc_path) %>% 
+  group_by(channel) %>% 
+  mutate(kc_perc = ratio * 100) %>%
+  mutate(kc = delta_zlog_power#, 
+         #beta = beta_zlog_power#,
+         #kc = (kc_ratio - mean(kc_ratio)) / sd(kc_ratio)
+         )
+sp <- 
+  read.csv(sp_path) %>% 
+  group_by(channel) %>% 
+  mutate(sp_perc = ratio * 100) %>%
+  mutate(sp = sigma_zlog_power#, 
+         #beta = beta_zlog_power#,
+         #sp = (sp_ratio - mean(sp_ratio)) / sd(sp_ratio)
+         )
+fastsp <- 
+  read.csv(fastsp_path) %>% 
+  group_by(channel) %>% 
+  mutate(fastsp_perc = ratio * 100) %>%
+  mutate(fastsp = sigma_zlog_power#, 
+         #beta = beta_zlog_power#,
+         #sp = (sp_ratio - mean(sp_ratio)) / sd(sp_ratio)
+         )
+slowsp <- 
+  read.csv(slowsp_path) %>% 
+  group_by(channel) %>% 
+  mutate(slowsp_perc = ratio * 100) %>%
+  mutate(slowsp = sigma_zlog_power#, 
+         #beta = beta_zlog_power#,
+         #sp = (sp_ratio - mean(sp_ratio)) / sd(sp_ratio)
+         )
+```
+
+```{r}
+# Select kept channels and rename
+d_sw <- prep_band_data(sw, keep_channels, keep_channel_labels)
+d_kc <- prep_band_data(kc, keep_channels, keep_channel_labels)
+d_sp <- prep_band_data(sp, keep_channels, keep_channel_labels)
+d_fastsp <- prep_band_data(fastsp, keep_channels, keep_channel_labels)
+d_slowsp <- prep_band_data(slowsp, keep_channels, keep_channel_labels)
+
+# Select all units
+spikes <- 
+  read.csv(spike_path) %>%
+  #filter(unit_laterality == unit_side) %>%
+  group_by(unit_id) %>%
+  mutate(zfr = (fr - mean(fr)) / sd(fr))
+
+# Wes Anderson color palette
+wa_palette <- wes_palette("Zissou1", 100, type = "continuous")
+
+micro_regions <- unique(spikes$unit_region)
+region_colors <- c(
+  'CLA'  = '#0b74bb', # dark blue
+  'ACC'  = '#80BA55', # green
+  'AMY'  = '#E69978', # orange-pink
+  'TH'   = '#802f8c', # purple
+  'HPC'  = '#8C8C8C', # medium gray
+  'aINS' = '#CC79A7'  # magenta-pink
+)
+region_colors <- region_colors[names(region_colors) %in% micro_regions]
+```
+
+## Beta Plot
+
+```{r}
+# beta_plot <- 
+#   ggplot(data = d, aes(x = epoch, y = channel)) + 
+#   geom_raster(aes(fill = beta)) + 
+#   #scale_fill_viridis(option = 'magma') + 
+#   #scale_fill_gradientn(colors = wa_palette) +
+#   scale_fill_gradientn(colors = c('white', '#ec1c4e')) + 
+#   #scale_fill_gradientn(colors = c('white', 
+#   #                              '#ebcc2a', 
+#   #                              '#f22300'),
+#   #                   # values must be between 0 - 1:
+#   #                   values = c(0, 0.5, 1)) + 
+#   scale_x_continuous(expand = c(0, 0)) +
+#   scale_y_discrete(limits = rev, 
+#                    expand = c(0, 0)) +
+#   labs(y = expression(beta), 
+#        fill = 'Z-Score') +
+#   theme_minimal() + 
+#   theme(axis.title.x = element_blank(),
+#         axis.title.y = element_text(size = 13),
+#         axis.text.x = element_blank(),
+#         axis.text.y = element_text(size = 6),
+#         axis.ticks.x = element_blank(),
+#         axis.ticks.y = element_line(size = 0.3),
+#         panel.grid.major = element_blank(),
+#         panel.grid.minor = element_blank(),
+#         panel.border = element_rect(colour = 'black', 
+#                                     fill = NA, 
+#                                     size = 1))
+# 
+# beta_plot
+```
+
+```{r}
+# Save as RDS object for later alignment
+# saveRDS(beta_plot, file = beta_rds_path) 
+```
+
+## Plots
+
+```{r}
+# Delta z-score plot
+delta_plot <- plot_band(d_sw,
+                        value_col = "swa",
+                        ylab = "δ-power",
+                        fill_label = "Delta power (z)")
+# Sigman z-score plot
+sigma_plot <- plot_band(d_sp,
+                        value_col = "sp",
+                        ylab = "σ-power",
+                        fill_label = "Sigma power (z)")
+# SW, KC, SP plots
+sw_plot <- plot_band(d_sw,
+                     value_col  = "sw_perc",
+                     ylab       = "SW (%)",
+                     fill_label = "epoch occupancy (%)")
+kc_plot <- plot_band(d_kc,
+                     value_col  = "kc_perc",
+                     ylab       = "KC (%)",
+                     fill_label = "epoch occupancy (%)")
+sp_plot <- plot_band(d_sp,
+                     value_col  = "sp_perc",
+                     ylab       = "SP (%)",
+                     fill_label = "epoch occupancy (%)")
+fastsp_plot <- plot_band(d_fastsp,
+                         value_col  = "fastsp_perc",
+                         ylab       = "fastSP (%)",
+                         fill_label = "epoch occupancy (%)")
+slowsp_plot <- plot_band(d_slowsp,
+                         value_col  = "slowsp_perc",
+                         ylab       = "slowSP (%)",
+                         fill_label = "epoch occupancy (%)")
+delta_plot
+ggsave(filename = file.path("Figures", "subplots", paste0(sub, "_", night, "_delta_plot.svg")),
+  plot     = delta_plot,
+  width    = 10,
+  height   = 3
+)
+sigma_plot
+ggsave(filename = file.path("Figures", "subplots", paste0(sub, "_", night, "_sigma_plot.svg")),
+  plot     = sigma_plot,
+  width    = 10,
+  height   = 3
+)
+sw_plot
+ggsave(filename = file.path("Figures", "subplots", paste0(sub, "_", night, "_SW_plot.svg")),
+  plot     = sw_plot,
+  width    = 10,
+  height   = 3
+)
+kc_plot
+ggsave(filename = file.path("Figures", "subplots", paste0(sub, "_", night, "_KC_plot.svg")),
+  plot     = kc_plot,
+  width    = 10,
+  height   = 3
+)
+sp_plot
+ggsave(filename = file.path("Figures", "subplots", paste0(sub, "_", night, "_SP_plot.svg")),
+  plot     = sp_plot,
+  width    = 10,
+  height   = 3
+)
+fastsp_plot
+ggsave(filename = file.path("Figures", "subplots", paste0(sub, "_", night, "_fastSP_plot.svg")),
+  plot     = fastsp_plot,
+  width    = 10,
+  height   = 3
+)
+slowsp_plot
+ggsave(filename = file.path("Figures", "subplots", paste0(sub, "_", night, "_slowSP_plot.svg")),
+  plot     = slowsp_plot,
+  width    = 10,
+  height   = 3
+)
+```
+
+```{r}
+# Save as RDS object for later alignment
+saveRDS(sw_plot, file = sw_rds_path) 
+saveRDS(kc_plot, file = kc_rds_path)
+saveRDS(sp_plot, file = sp_rds_path)
+saveRDS(fastsp_plot, file = fastsp_rds_path)
+saveRDS(slowsp_plot, file = slowsp_rds_path)
+```
+
+## SW Plot
+
+```{r}
+# sw_plot <- 
+#   ggplot(data = d, aes(x = epoch, y = channel)) + 
+#   geom_raster(aes(fill = sw_ratio)) + 
+#   scale_fill_gradientn(colors = c('white', '#335289')) + # '#022953' 
+#   scale_x_continuous(expand = c(0, 0)) +
+#   scale_y_discrete(limits = rev, 
+#                    expand = c(0, 0)) +
+#   labs(y = 'SW', fill = 'Z-Score') +
+#   theme_minimal() + 
+#   theme(axis.title.x = element_blank(),
+#         axis.title.y = element_text(size = 13),
+#         axis.text.x = element_blank(),
+#         axis.text.y = element_text(size = 6),
+#         axis.ticks.x = element_blank(),
+#         axis.ticks.y = element_line(size = 0.3),
+#         panel.grid.major = element_blank(),
+#         panel.grid.minor = element_blank(),
+#         panel.border = element_rect(colour = 'black', 
+#                                     fill = NA, 
+#                                     size = 1))
+# 
+# sw_plot
+```
+
+```{r}
+# # Save as RDS object for later alignment
+# saveRDS(sw_plot, file = sw_rds_path) 
+```
+
+## Faceted Spike Plot
+
+```{r}
+# spike_min <- 0
+# spike_max <- 7.5
+```
+
+```{r}
+# spike_plot <- 
+#   spikes %>%
+#   mutate(unit_region = as.factor(unit_region)) %>%
+#   mutate(unit_region = fct_relevel(unit_region, micro_regions)) %>%
+#   ggplot(aes(x = epoch, y = reorder(unit_id, fr, mean))) + 
+#   geom_raster(aes(fill = zfr)) + 
+#   facet_grid(unit_region ~ .,
+#              scales = 'free',
+#              space = 'fixed', # 'free'
+#              switch = 'y') + 
+#   scale_fill_gradientn(colors = c('white', 'black'),
+#                        limit = c(spike_min, spike_max),
+#                        oob = scales::squish) +
+#   scale_x_continuous(expand = c(0, 0)) +
+#   scale_y_discrete(expand = c(0, 0)) +
+#   labs(fill = 'FR (z)') +
+#   theme_minimal() + 
+#   theme(legend.text = element_text(size = 10),
+#         strip.text = element_text(size = 13),
+#         axis.title.x = element_blank(),
+#         axis.title.y = element_blank(),
+#         axis.text.x = element_blank(),
+#         axis.text.y = element_blank(),
+#         axis.ticks.x = element_blank(),
+#         axis.ticks.y = element_blank(),
+#         panel.grid.major = element_blank(),
+#         panel.grid.minor = element_blank(),
+#         panel.border = element_rect(colour = 'black', 
+#                                     fill = NA, 
+#                                     size = 1))
+# 
+# spike_plot
+```
+
+```{r}
+# Save as RDS object for later alignment
+# saveRDS(spike_plot, file = spike_rds_path)
+```
+
+## Color Spike Plot
+
+```         
+```
+
+```{r}
+spike_min <- 0
+spike_max <- 3
+cspike_df <- 
+  spikes %>%
+  mutate(unit_region = as.factor(unit_region)) %>%
+  mutate(unit_region = fct_relevel(unit_region, micro_regions)) %>%
+  group_by(unit_id) %>%
+  mutate(mean_zfr = mean(zfr)) %>%
+  # order units within regions
+  mutate(unit_order = case_when(
+    unit_region == "CLA" ~ mean_zfr + 3000,
+    unit_region == "AMY" ~ mean_zfr + 2000,
+    unit_region == "ACC" ~ mean_zfr + 1000,
+    unit_region == "aINS" ~ mean_zfr + 0,
+    TRUE                 ~ mean_zfr       # fallback
+  )) %>%
+  # clamp zfr for alpha only (no legend)
+  mutate(cropped_zfr = case_when(
+    (zfr >= spike_min) & (zfr <= spike_max) ~ zfr,
+    (zfr < spike_min) ~ spike_min,
+    (zfr > spike_max) ~ spike_max
+  )) %>%
+  ungroup()
+
+cspike_plot <- 
+  ggplot(cspike_df, aes(x = epoch, 
+                        y = reorder(unit_id, unit_order))) + 
+  geom_raster(aes(fill = unit_region, 
+                  alpha = cropped_zfr)) + 
+  scale_fill_manual(values = region_colors) + 
+  scale_x_continuous(expand = c(0, 0)) +
+  scale_y_discrete(expand = c(0, 0)) +
+  labs(
+    y    = "SUA (z-score)",
+    fill = NULL   # remove "FR (z)" legend title
+  ) +
+  guides(alpha = "none") +  # hide alpha (cropped_zfr) legend
+  theme_minimal() + 
+  theme(
+    legend.text   = element_text(size = 10),
+    strip.text    = element_text(size = 13),
+    axis.title.x  = element_blank(),
+    axis.title.y  = element_text(size = 13),
+    axis.text.x   = element_blank(),
+    axis.text.y   = element_blank(),
+    axis.ticks.x  = element_blank(),
+    axis.ticks.y  = element_blank(),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.border = element_rect(colour = "black",
+                                fill   = NA,
+                                size   = 1)
+  )
+cspike_plot
+ggsave(
+  filename = file.path("Figures", "subplots", paste0(sub, "_", night, "_cspike_plot.svg")),
+  plot     = cspike_plot,
+  width    = 10,
+  height   = 3
+)
+```
+
+```{r}
+# Save as RDS object for later alignment
+saveRDS(cspike_plot, file = cspike_rds_path)
+```
+
+## Unit PCA Plot
+
+```{r}
+pc_min <- 0
+pc_max <- 3
+```
+
+```{r}
+pc_min <- 0
+pc_max <- 3
+
+pca_df <- read.csv(spike_pca_path) %>%
+  # Map feat_PC codes to region labels; TH/HPC only used if present
+  mutate(
+    region = case_when(
+      feat_PC == "cla_1" ~ "CLA",
+      feat_PC == "amy_1" ~ "AMY",
+      feat_PC == "acc_1" ~ "ACC",
+      feat_PC == "ins_1" ~ "aINS",
+      feat_PC == "th_1"  ~ "TH",   # will only appear if th_1 exists
+      feat_PC == "hpc_1" ~ "HPC",  # will only appear if hpc_1 exists
+      TRUE ~ NA_character_
+    )
+  ) %>%
+  filter(!is.na(region)) %>%   # drop anything unmapped
+  # Clamp PC values
+  mutate(
+    cropped_value = case_when(
+      (value >= pc_min) & (value <= pc_max) ~ value,
+      (value < pc_min) ~ pc_min,
+      (value > pc_max) ~ pc_max
+    )
+  )
+
+# Order regions in a consistent way, but only keep those actually present
+region_order <- c("CLA", "AMY", "ACC", "aINS", "TH", "HPC")
+pca_df <- pca_df %>%
+  mutate(
+    region = factor(region,
+                    levels = region_order[region_order %in% unique(region)])
+  )
+
+pca_plot <-
+  ggplot(pca_df, aes(x = time, y = region)) +
+  geom_raster(aes(fill = region, alpha = cropped_value)) +
+  scale_fill_manual(values = region_colors) +
+  scale_x_continuous(expand = c(0, 0)) +
+  scale_y_discrete(expand = c(0, 0), limits = rev) +
+  labs(
+    y    = "SUA PC1",
+    fill = NULL      # no "a.u." title
+  ) +
+  guides(alpha = "none") +     # remove alpha legend
+  theme_minimal() +
+  theme(
+    legend.text   = element_text(size = 10),
+    strip.text    = element_text(size = 13),
+    axis.title.x  = element_blank(),
+    axis.title.y  = element_text(size = 13),
+    axis.text.x   = element_blank(),
+    axis.text.y   = element_blank(),  # no labels on left
+    axis.ticks.x  = element_blank(),
+    axis.ticks.y  = element_blank(),
+    panel.grid.major = element_blank(),
+    panel.grid.minor = element_blank(),
+    panel.border = element_rect(colour = "black",
+                                fill   = NA,
+                                size   = 1)
+  )
+
+pca_plot
+ggsave(
+  filename = file.path("Figures", "subplots", paste0(sub, "_", night, "_pca_plot.svg")),
+  plot     = pca_plot,
+  width    = 10,
+  height   = 3
+)
+```
+
+```{r}
+# Save as RDS object for later alignment
+saveRDS(pca_plot, file = pca_rds_path)
+```
+
+```{r}
+combined_plot <- 
+  delta_plot /
+  sigma_plot /
+  sw_plot /
+  kc_plot /
+  sp_plot /
+  fastsp_plot /
+  slowsp_plot /
+  cspike_plot /
+  pca_plot /
+  legend_plot +
+  plot_layout(heights = c(
+    rep(1, 9),  # each main panel
+    1         # legend a bit shorter; tweak as you like
+  ))
+combined_plot
+ggsave(
+  filename = file.path("Figures", "subplots", paste0(sub, "_", night, "_combined_overview.svg")),
+  plot     = combined_plot,
+  width    = 10,
+  height   = 25   # increase if it looks cramped
+)
+# Save as RDS object for later alignment
+saveRDS(combined_plot, file = combined_rds_path)
+```

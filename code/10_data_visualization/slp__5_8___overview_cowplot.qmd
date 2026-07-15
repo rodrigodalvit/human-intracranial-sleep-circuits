@@ -1,0 +1,120 @@
+---
+title: "wat"
+format: html
+editor: visual
+---
+
+## Configuration
+
+```{r, setup, include = FALSE}
+rm(list = ls()) # clear all variables
+knitr::opts_knit$set(root.dir = 'D:/sleep_data')
+```
+
+```{r}
+library(tidyverse)
+library(cowplot)
+```
+
+## Parameters
+
+If you get errors when trying to display the plots (especially anything related to "scales_add_default()"), it is because the RDS files have to have been exported from environments using the same exact version of ggplot2 that you are using when you load the RDS file back into the R environment. So if you used ggplot2 version 3.4.2 to export the ggplot into an RDS file, then you have to have ggplot2 version 3.4.2 in your environment when you load the RDS file again, or it will not display properly.
+
+```{r}
+sub <- '16'
+night <- '1'
+hypno <- readRDS(paste0('RDS/S', sub,'_', night,'_hypnogram.RDS'))
+scalp <- readRDS(paste0('RDS/S', sub,'_', night,'_scalp_spectrogram.RDS'))
+iceeg <- readRDS(paste0('RDS/S', sub,'_', night,'_iceeg_spectrogram.RDS'))
+swa <- readRDS(paste0('RDS/S', sub,'_', night,'_SWA.RDS'))
+#sw <- readRDS(paste0('RDS/S', sub,'_', night,'_SW.RDS'))
+cspikes <- readRDS(paste0('RDS/S', sub,'_', night,'_color_spikes.RDS'))
+pca <- readRDS(paste0('RDS/S', sub,'_', night,'_pca_spikes.RDS'))
+
+output_path <- paste0('Figures/S', sub,'_', night,'_overview_plot.svg')
+hypno_legend_path <- paste0('Figures/Legend/S', sub,'_', night,'_hypno_legend.svg')
+scalp_legend_path <- paste0('Figures/Legend/S', sub,'_', night,'_scalp_legend.svg')
+iceeg_legend_path <- paste0('Figures/Legend/S', sub,'_', night,'_iceeg_legend.svg')
+swa_legend_path <- paste0('Figures/Legend/S', sub,'_', night,'_swa_legend.svg')
+#sw_legend_path <- paste0('Results/S', sub,'_', night,'_sw_legend.svg')
+cspikes_legend_path <- paste0('Figures/Legend/S', sub,'_', night,'_cspikes_legend.svg')
+pca_legend_path <- paste0('Figures/Legend/S', sub,'_', night,'__pca_legend.svg')
+
+```
+
+### Main Plot
+
+```{r}
+hypno_2 <- hypno + theme(legend.position = 'none', 
+                         plot.margin = unit(c(0, 0, 0, 0), 'cm'))
+
+scalp_2 <- scalp + theme(legend.position = 'none', 
+                         plot.margin = unit(c(0, 0, 0, 0), 'cm'))
+
+iceeg_2 <- iceeg + theme(legend.position = 'none', 
+                         plot.margin = unit(c(0, 0, 0, 0), 'cm'))
+
+swa_2 <- swa + theme(legend.position = 'none', 
+                     plot.margin = unit(c(0, 0, 0, 0), 'cm'))
+
+#sw_2 <- sw + theme(legend.position = 'none', 
+#                   plot.margin = unit(c(0, 0, 0, 0), 'cm'))
+
+cspikes_2 <- cspikes + theme(legend.position = 'none', 
+                             plot.margin = unit(c(0, 0, 0, 0), 'cm'))
+
+pca_2 <- pca + theme(legend.position = 'none', 
+                     plot.margin = unit(c(0, 0, 0, 0), 'cm'))
+```
+
+### Export
+
+```{r}
+# # Original with detected SW
+# plot_grid(hypno_2, scalp_2, iceeg_2, swa_2, sw_2, cspikes_2, pca_2, 
+#           ncol = 1, align = 'hv', axis = 'lr',
+#           rel_heights = c(0.75, 1, 1, 0.5, 0.5, 1.5, 0.4))
+
+# ggsave(file = output_path, width = 7, height = 5, 
+#        dpi = 300, limitsize = FALSE)
+
+# Revision without detected SW
+plot_grid(hypno_2, scalp_2, iceeg_2, swa_2, cspikes_2, pca_2, 
+          ncol = 1, align = 'hv', axis = 'lr',
+          rel_heights = c(0.75, 1, 1, 0.75, 1.5, 0.5))
+
+ggsave(file = output_path, width = 7, height = 4.5, 
+       dpi = 300, limitsize = FALSE)
+```
+
+### Legends
+
+```{r}
+legend <- cowplot::get_legend(hypno)
+legend_plot <- ggdraw() + draw_plot(legend)
+ggsave(filename = hypno_legend_path, plot = legend_plot, device = 'svg')
+
+legend <- cowplot::get_legend(scalp)
+legend_plot <- ggdraw() + draw_plot(legend)
+ggsave(filename = scalp_legend_path, plot = legend_plot, device = 'svg')
+
+legend <- cowplot::get_legend(iceeg)
+legend_plot <- ggdraw() + draw_plot(legend)
+ggsave(filename = iceeg_legend_path, plot = legend_plot, device = 'svg')
+
+legend <- cowplot::get_legend(swa)
+legend_plot <- ggdraw() + draw_plot(legend)
+ggsave(filename = swa_legend_path, plot = legend_plot, device = 'svg')
+
+#legend <- cowplot::get_legend(sw)
+#legend_plot <- ggdraw() + draw_plot(legend)
+#ggsave(filename = sw_legend_path, plot = legend_plot, device = 'svg')
+
+legend <- cowplot::get_legend(cspikes)
+legend_plot <- ggdraw() + draw_plot(legend)
+ggsave(filename = cspikes_legend_path, plot = legend_plot, device = 'svg')
+
+legend <- cowplot::get_legend(pca)
+legend_plot <- ggdraw() + draw_plot(legend)
+ggsave(filename = pca_legend_path, plot = legend_plot, device = 'svg')
+```
