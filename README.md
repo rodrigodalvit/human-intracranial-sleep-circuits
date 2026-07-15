@@ -50,4 +50,4 @@ Code for detecting and organizing sleep events, including:
 Folder:
 
 ```text
-code/sleep_event_detection/
+code/
